@@ -1,7 +1,11 @@
+import base64
 import hashlib
 import hmac
 import os
 import socket
+import struct
+
+from cryptography.fernet import Fernet
 
 # Configure the client.
 SERVER_HOST = "10.0.2.2"  # VirtualBox NAT address for the Windows host.
@@ -21,6 +25,12 @@ def load_psk() -> bytes:
     return psk.encode("utf-8")
 
 
+def fernet_from_psk(psk: bytes) -> Fernet:
+    """Derive Fernet's required URL-safe key format from the shared PSK."""
+    key = base64.urlsafe_b64encode(hashlib.sha256(psk).digest())
+    return Fernet(key)
+
+
 def recv_exact(sock: socket.socket, size: int) -> bytes:
     """Receive exactly size bytes or fail if the server disconnects."""
     received = bytearray()
@@ -37,6 +47,7 @@ def main() -> None:
         psk = load_psk()
     except RuntimeError as error:
         raise SystemExit(error) from error
+    fernet = fernet_from_psk(psk)
 
     message = "Hello hello, server! This is the client."
 
@@ -52,8 +63,9 @@ def main() -> None:
                 print("Server rejected the pre-shared key.")
                 return
 
-            client_socket.sendall(message.encode("utf-8"))
-            print(f"Authenticated and sent message: {message}")
+            encrypted_message = fernet.encrypt(message.encode("utf-8"))
+            client_socket.sendall(struct.pack("!I", len(encrypted_message)) + encrypted_message)
+            print(f"Authenticated and sent encrypted message: {message}")
     except (ConnectionError, OSError) as error:
         print(f"Failed to connect or authenticate: {error}")
 

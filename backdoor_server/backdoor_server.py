@@ -1,8 +1,12 @@
+import base64
 import hashlib
 import hmac
 import os
 import secrets
 import socket
+import struct
+
+from cryptography.fernet import Fernet, InvalidToken
 
 # Configure the server.
 HOST = "0.0.0.0"
@@ -11,6 +15,7 @@ PSK_ENV_VAR = "BACKDOOR_PSK"
 NONCE_SIZE = 32
 AUTH_TAG_SIZE = hashlib.sha256().digest_size
 AUTH_TIMEOUT_SECONDS = 10
+MAX_ENCRYPTED_MESSAGE_SIZE = 4096
 
 
 def load_psk() -> bytes:
@@ -21,6 +26,12 @@ def load_psk() -> bytes:
     if len(psk) < 16:
         raise RuntimeError(f"{PSK_ENV_VAR} must contain at least 16 characters.")
     return psk.encode("utf-8")
+
+
+def fernet_from_psk(psk: bytes) -> Fernet:
+    """Derive Fernet's required URL-safe key format from the shared PSK."""
+    key = base64.urlsafe_b64encode(hashlib.sha256(psk).digest())
+    return Fernet(key)
 
 
 def recv_exact(sock: socket.socket, size: int) -> bytes:
@@ -39,6 +50,7 @@ def main() -> None:
         psk = load_psk()
     except RuntimeError as error:
         raise SystemExit(error) from error
+    fernet = fernet_from_psk(psk)
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server_socket:
         server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -65,13 +77,16 @@ def main() -> None:
                         continue
 
                     client_socket.sendall(b"OK")
-                    data = client_socket.recv(1024)
-                    if data:
-                        message = data.decode("utf-8", errors="replace")
-                        print(f"Authenticated message from {address}: {message}")
-                    else:
-                        print(f"Authenticated client {address} sent no message.")
-                except (ConnectionError, OSError) as error:
+                    encrypted_size = struct.unpack("!I", recv_exact(client_socket, 4))[0]
+                    if encrypted_size > MAX_ENCRYPTED_MESSAGE_SIZE:
+                        raise ValueError("Encrypted message exceeds the size limit.")
+
+                    encrypted_message = recv_exact(client_socket, encrypted_size)
+                    message = fernet.decrypt(encrypted_message).decode("utf-8")
+                    print(f"Authenticated message from {address}: {message}")
+                except InvalidToken:
+                    print(f"Encrypted message from {address} could not be verified or decrypted.")
+                except (ConnectionError, OSError, UnicodeDecodeError, ValueError) as error:
                     print(f"Connection with {address} ended: {error}")
 
 

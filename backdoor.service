@@ -1,0 +1,14 @@
+[Unit]
+Description=Backdoor Service
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/backdoor/backdoor_server.py
+Restart=always
+RestartSec=5
+User=backdoor
+Group=backdoor
+Environment=BACKDOOR_PSK=your_pre_shared_key
+
+[Install]
+WantedBy=multi-user.target
